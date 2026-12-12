@@ -60,6 +60,8 @@ def cmd_query(args: argparse.Namespace) -> None:
             auth_dir=args.auth_dir,
             login_timeout=args.login_timeout,
             wait_ms=args.wait_ms,
+            page_size=args.page_size,
+            max_pages=args.max_pages,
         )
         rows = parse_results(raw)
     except RuntimeError as e:
@@ -91,6 +93,10 @@ def _add_query_args(parser: argparse.ArgumentParser) -> None:
                         help="等待扫码或短信登录的秒数（默认 600）")
     parser.add_argument("--headful", action="store_true", help="显示浏览器窗口（调试用）")
     parser.add_argument("--wait-ms", type=int, default=4000, help="页面加载后等待毫秒（默认 4000）")
+    parser.add_argument("--page-size", type=int, choices=(50, 100), default=100,
+                        help="问财每页条数，支持 50 或 100（默认 100）")
+    parser.add_argument("--max-pages", type=int, default=None,
+                        help="最大抓取页数（默认抓取全部页面）")
     parser.add_argument("--profile-dir", type=str, default=None,
                         help="浏览器 profile 目录（默认全局登录态目录下的 browser-profile）")
     parser.add_argument("--auth-dir", type=str, default=None,
@@ -109,6 +115,8 @@ def main() -> None:
     )
     _add_query_args(parser)
     args = parser.parse_args()
+    if args.max_pages is not None and args.max_pages < 1:
+        parser.error("--max-pages 必须大于 0")
     if args.logout:
         cmd_logout(args)
         return

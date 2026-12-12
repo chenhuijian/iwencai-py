@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 try:
     from fastapi import FastAPI, HTTPException, Request
@@ -196,6 +196,7 @@ class QueryRequest(AuthRequest):
     question: str = Field(min_length=1)
     headless: bool = True
     wait_ms: int = Field(default=4000, ge=0)
+    page_size: Literal[50, 100] = 100
     max_pages: Optional[int] = Field(default=None, ge=1)
 
 
@@ -633,6 +634,7 @@ def query(request: QueryRequest) -> dict[str, Any]:
                                 auth_dir=account.auth_dir,
                                 login_timeout=request.login_timeout,
                                 wait_ms=request.wait_ms,
+                                page_size=request.page_size,
                                 max_pages=request.max_pages,
                                 allow_login=False,
                             )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
@@ -140,6 +141,72 @@ previous => {
 }
 """
 
+SET_PAGE_SIZE_SCRIPT = """
+pageSize => {
+    const container = document.querySelector(
+        '.pcwencai-pagination-wrap .drop-down-box'
+    );
+    if (!container) return 'missing';
+
+    const normalize = value => (value || '').replace(/\\s+/g, '');
+    const target = `显示${pageSize}条/页`;
+    const trigger = container.querySelector(':scope > span') || container;
+    const triggerText = normalize(trigger.innerText || trigger.textContent);
+    if (triggerText.includes(target)) return 'selected';
+
+    trigger.click();
+    return 'opened';
+}
+"""
+
+SELECT_PAGE_SIZE_OPTION_SCRIPT = """
+pageSize => {
+    const container = document.querySelector(
+        '.pcwencai-pagination-wrap .drop-down-box'
+    );
+    if (!container) return false;
+    const target = `显示${pageSize}条/页`;
+    const normalize = value => (value || '').replace(/\\s+/g, '');
+    const option = Array.from(container.querySelectorAll('ul > li'))
+        .find(item => normalize(item.innerText || item.textContent) === target);
+    if (!option) return false;
+    option.click();
+    return true;
+}
+"""
+
+PAGE_SIZE_READY_SCRIPT = """
+pageSize => {
+    const result = document.querySelector('.xuangu-view');
+    const totalElement = result?.querySelector('.table-count .total-count');
+    if (!totalElement) return false;
+    const total = Number(totalElement.textContent.replace(/[,\\s]/g, ''));
+    if (!Number.isFinite(total) || total < 1) return false;
+    const loading = Array.from(result.querySelectorAll(
+        '.iwc-table-wrapper-outer .table-loading'
+    )).some(el => {
+        const rect = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        return rect.width > 0 && rect.height > 0
+            && style.display !== 'none' && style.visibility !== 'hidden';
+    });
+    if (loading) return false;
+    const rowCount = Math.max(0, ...Array.from(result.querySelectorAll('table tbody'))
+        .map(body => body.querySelectorAll('tr').length));
+    if (rowCount < 1 || rowCount > pageSize) return false;
+
+    const container = document.querySelector(
+        '.pcwencai-pagination-wrap .drop-down-box'
+    );
+    // 一页即可展示全部结果时，问财不渲染分页控件。
+    if (!container) return total <= pageSize && rowCount >= total;
+    const trigger = container.querySelector(':scope > span') || container;
+    const text = (trigger.innerText || trigger.textContent || '')
+        .replace(/\\s+/g, '');
+    return text.includes(`显示${pageSize}条/页`);
+}
+"""
+
 NEXT_PAGE_SCRIPT = """
 () => {
     const normalize = value => (value || '').replace(/\\s+/g, '');
@@ -201,12 +268,16 @@ def query_iwencai(
     login_timeout: int = 600,
     wait_ms: int = 4000,
     max_pages: Optional[int] = None,
+    page_size: int = 100,
     allow_login: bool = True,
 ) -> Dict[str, Any]:
     """Open the iWenCai result page and scrape the stock table from the DOM.
 
     Returns {"rows": [...], "count": N, "headers": [...]}.
     """
+    if page_size not in (50, 100):
+        raise ValueError("page_size 只支持 50 或 100")
+
     try:
         from playwright.sync_api import sync_playwright  # type: ignore
     except ImportError:
@@ -271,6 +342,10 @@ def query_iwencai(
                             "raw_text": body_text[:500],
                         }
 
+                    if not _set_page_size(page_obj, page_size, wait_ms):
+                        raise RuntimeError(
+                            f"未能选择问财“显示{page_size}条/页”"
+                        )
                     rows_data = _collect_result_pages(page_obj, wait_ms, max_pages)
                     save_auth_state(ctx, auth_paths)
             finally:
@@ -331,11 +406,57 @@ def _collect_result_pages(
         if not page_rows:
             break
 
+        if max_pages is not None and pages >= max_pages:
+            break
+
         signature = page_obj.evaluate(RESULT_SIGNATURE_SCRIPT)
         if not _goto_next_page(page_obj, signature, wait_ms):
             break
 
     return {"headers": headers, "rows": rows, "pages": pages}
+
+
+def _set_page_size(page_obj: Any, page_size: int, wait_ms: int) -> bool:
+    """Select the requested result-page size when the web page exposes it."""
+    if page_size not in (50, 100):
+        raise ValueError("page_size 只支持 50 或 100")
+    deadline = time.monotonic() + max(1.0, wait_ms * 2 / 1000)
+    while time.monotonic() < deadline:
+        try:
+            state = page_obj.evaluate(SET_PAGE_SIZE_SCRIPT, page_size)
+            if state == "missing" and page_obj.evaluate(PAGE_SIZE_READY_SCRIPT, page_size):
+                return True
+        except Exception:
+            return False
+        if state != "missing":
+            break
+        page_obj.wait_for_timeout(100)
+    else:
+        return False
+    if state not in ("selected", "opened"):
+        return False
+
+    if state == "opened":
+        deadline = time.monotonic() + max(1.0, wait_ms * 2 / 1000)
+        while time.monotonic() < deadline:
+            try:
+                if page_obj.evaluate(SELECT_PAGE_SIZE_OPTION_SCRIPT, page_size):
+                    break
+            except Exception:
+                return False
+            page_obj.wait_for_timeout(100)
+        else:
+            return False
+
+    try:
+        page_obj.wait_for_function(
+            PAGE_SIZE_READY_SCRIPT,
+            arg=page_size,
+            timeout=max(20000, wait_ms * 2),
+        )
+    except Exception:
+        return False
+    return True
 
 
 def _prepare_table(page_obj: Any) -> None:
@@ -361,7 +482,7 @@ def _goto_next_page(page_obj: Any, signature: str, wait_ms: int) -> bool:
     try:
         page_obj.wait_for_function(
             RESULT_SIGNATURE_CHANGED_SCRIPT,
-            signature,
+            arg=signature,
             timeout=max(5000, wait_ms * 2),
         )
         return True

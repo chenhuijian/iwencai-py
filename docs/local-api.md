@@ -402,6 +402,7 @@ Content-Type: application/json
   "question": "市盈率小于20，市值大于100亿",
   "headless": true,
   "wait_ms": 4000,
+  "page_size": 100,
   "max_pages": 1,
   "login_timeout": 600,
   "auth_dir": null,
@@ -417,10 +418,13 @@ Content-Type: application/json
 | `account_id` | string/null | 默认账号 | 指定使用哪个问财账号 |
 | `headless` | boolean | `true` | 查询时是否无头运行浏览器 |
 | `wait_ms` | number | `4000` | 页面加载后等待毫秒 |
+| `page_size` | number | `100` | 问财网页每页条数，只支持 `50` 或 `100` |
 | `max_pages` | number/null | `null` | 最大翻页数，`null` 表示不限制 |
 | `login_timeout` | number | `600` | 自动触发登录时的等待秒数 |
 | `auth_dir` | string/null | 全局默认目录 | 指定登录态目录 |
 | `profile_dir` | string/null | `auth_dir/browser-profile` | 指定浏览器 profile |
+
+`page_size: 100` 会选择问财网页的“100 条/页”。同时传 `max_pages: 1` 时只抓取第一页，最多返回 100 条，结果不足 100 条时按实际数量返回。省略 `max_pages` 或设为 `null` 时会自动翻页抓取全部结果，返回的 `rows` 是各页合并后的数据，`pages` 是实际抓取的页数。
 
 PowerShell 示例：
 
@@ -468,6 +472,8 @@ Invoke-RestMethod `
 
 ## 4. 其他项目调用示例
 
+先启动 `iwencai-server`，打开 `http://127.0.0.1:8765/`，通过管理台“添加并登录”完成扫码。之后其他项目调用下面的 HTTP 接口即可共用服务的账号管理和查询队列。以下示例均只抓取第一页、最多 100 条；需要全部结果时删除 `max_pages` 或改为 `null`（Python 中用 `None`）。
+
 ### Python
 
 ```python
@@ -479,7 +485,12 @@ BASE_URL = "http://127.0.0.1:8765"
 def query_iwencai(question: str, account_id: str = "default") -> list[dict]:
     response = requests.post(
         f"{BASE_URL}/api/query",
-        json={"account_id": account_id, "question": question},
+        json={
+            "account_id": account_id,
+            "question": question,
+            "page_size": 100,
+            "max_pages": 1,
+        },
         timeout=120,
     )
     response.raise_for_status()
@@ -489,7 +500,7 @@ def query_iwencai(question: str, account_id: str = "default") -> list[dict]:
     return data["rows"]
 
 
-rows = query_iwencai("上证50")
+rows = query_iwencai("沪深A股")
 print(len(rows), rows[:3])
 ```
 
@@ -499,7 +510,11 @@ print(len(rows), rows[:3])
 import json
 import urllib.request
 
-payload = json.dumps({"question": "上证50"}).encode("utf-8")
+payload = json.dumps({
+    "question": "沪深A股",
+    "page_size": 100,
+    "max_pages": 1,
+}).encode("utf-8")
 request = urllib.request.Request(
     "http://127.0.0.1:8765/api/query",
     data=payload,
@@ -519,7 +534,11 @@ print(data["rows"])
 const response = await fetch("http://127.0.0.1:8765/api/query", {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ question: "上证50" }),
+  body: JSON.stringify({
+    question: "沪深A股",
+    page_size: 100,
+    max_pages: 1,
+  }),
 });
 
 if (!response.ok) {
@@ -529,6 +548,20 @@ if (!response.ok) {
 const data = await response.json();
 console.log(data.rows);
 ```
+
+### 直接在 Python 中调用
+
+如果只在单个 Python 脚本中使用，也可以安装本项目后直接调用查询函数。先运行 `iwencai-query --login` 保存 CLI 的全局登录态，再执行：
+
+```python
+from iwencai_cli.query import query_iwencai
+
+result = query_iwencai("沪深A股", page_size=100, max_pages=1)
+print(result["count"], result["pages"])
+print(result["rows"])
+```
+
+直接调用不会经过 HTTP 服务的多账号切换、额度统计和查询队列；多个项目共用账号时请使用上面的 HTTP API。管理台账号使用各自的登录目录，与 CLI 的全局登录态分别保存。
 
 ## 5. 错误处理
 
