@@ -672,6 +672,8 @@ def query(request: QueryRequest) -> dict[str, Any]:
         "count": len(rows),
         "headers": raw.get("headers", []),
         "pages": raw.get("pages", 0),
+        "total_count": raw.get("total_count"),
+        "complete": raw.get("complete", False),
         "rows": rows,
     }
 

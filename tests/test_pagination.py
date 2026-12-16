@@ -6,6 +6,11 @@ from iwencai_cli.query import (
     SELECT_PAGE_SIZE_OPTION_SCRIPT,
     SET_PAGE_SIZE_SCRIPT,
     NEXT_PAGE_SCRIPT,
+    RESULT_TOTAL_SCRIPT,
+    RESULT_STATE_SCRIPT,
+    NEXT_RESULT_READY_SCRIPT,
+    _goto_next_page,
+    _wait_for_first_result,
     _collect_result_pages,
     _set_page_size,
 )
@@ -53,6 +58,60 @@ class _DelayedPaginationPage(_PageStub):
         return super().evaluate(script, arg)
 
 
+class _ResultPagesStub(_PageStub):
+    def __init__(self, pages, total):
+        super().__init__()
+        self.pages = pages
+        self.total = total
+        self.index = 0
+
+    def evaluate(self, script, arg=None):
+        if script == RESULT_TOTAL_SCRIPT:
+            return self.total
+        if script == SCRAPE_TABLE_SCRIPT:
+            return {"headers": ["股票代码"], "rows": self.pages[self.index]}
+        if script == RESULT_STATE_SCRIPT:
+            return {
+                "page": self.index + 1, "signature": str(self.index), "loading": False,
+                "rows": len(self.pages[self.index]),
+            }
+        if script == NEXT_RESULT_READY_SCRIPT:
+            return self.index + 1 == arg["page"] + 1
+        if script == NEXT_PAGE_SCRIPT:
+            self.next_script_calls += 1
+            if self.index + 1 >= len(self.pages):
+                return False
+            self.index += 1
+            return True
+        return super().evaluate(script, arg)
+
+    def wait_for_function(self, script, *, arg=None, timeout=None):
+        pass
+
+
+class _StalledPage(_PageStub):
+    def __init__(self, state_after_first_click):
+        super().__init__()
+        self.previous = {"page": 3, "signature": "600000", "loading": False}
+        self.state_after_first_click = {**self.previous, **state_after_first_click}
+
+    def evaluate(self, script, arg=None):
+        if script == NEXT_PAGE_SCRIPT:
+            self.next_script_calls += 1
+            return True
+        if script == RESULT_STATE_SCRIPT:
+            return self.state_after_first_click
+        if script == NEXT_RESULT_READY_SCRIPT:
+            return False
+        return super().evaluate(script, arg)
+
+    def wait_for_function(self, script, *, arg=None, timeout=None):
+        from playwright.sync_api import TimeoutError
+
+        if self.next_script_calls == 1:
+            raise TimeoutError("模拟第一次下一页点击没有完成")
+
+
 class PaginationTests(unittest.TestCase):
     def test_page_size_selection_requires_option_and_confirms_value(self) -> None:
         page = _PageStub()
@@ -78,6 +137,73 @@ class PaginationTests(unittest.TestCase):
         self.assertEqual(result["pages"], 1)
         self.assertEqual(result["rows"], [{"股票代码": "600000"}])
         self.assertEqual(page.next_script_calls, 0)
+
+    def test_full_collection_verifies_all_unique_stocks(self) -> None:
+        page = _ResultPagesStub([
+            [{"股票代码": "600000"}, {"股票代码": "600001"}],
+            [{"股票代码": "600002"}],
+        ], total=3)
+
+        result = _collect_result_pages(page, wait_ms=100, max_pages=None)
+
+        self.assertEqual(result["total_count"], 3)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["pages"], 2)
+
+    def test_full_collection_rejects_premature_last_page(self) -> None:
+        page = _ResultPagesStub([[{"股票代码": "600000"}]], total=3)
+
+        with self.assertRaisesRegex(RuntimeError, "已采集1只 / 应采集3只.*共1页"):
+            _collect_result_pages(page, wait_ms=100, max_pages=None)
+
+    def test_full_collection_rejects_duplicate_and_empty_pages(self) -> None:
+        first = [{"股票代码": "600000"}]
+        for last in (first, []):
+            with self.subTest(last=last):
+                page = _ResultPagesStub([first, last], total=2)
+
+                with self.assertRaisesRegex(RuntimeError, "问财数据不完整"):
+                    _collect_result_pages(page, wait_ms=100, max_pages=None)
+
+    def test_full_collection_rejects_unknown_total(self) -> None:
+        page = _ResultPagesStub([[{"股票代码": "600000"}]], total=None)
+
+        with self.assertRaisesRegex(RuntimeError, "应采集未知只"):
+            _collect_result_pages(page, wait_ms=100, max_pages=None)
+
+    def test_retries_one_click_when_page_is_unchanged(self) -> None:
+        page = _StalledPage({})
+
+        self.assertTrue(_goto_next_page(page, page.previous, 0))
+        self.assertEqual(page.next_script_calls, 2)
+
+    def test_does_not_click_again_when_loading_or_page_number_changed(self) -> None:
+        for changed in ({"loading": True}, {"page": 4}, {"page": None}):
+            with self.subTest(changed=changed):
+                page = _StalledPage(changed)
+
+                self.assertFalse(_goto_next_page(page, page.previous, 0))
+                self.assertEqual(page.next_script_calls, 1)
+
+    def test_requested_page_limit_can_return_partial_result(self) -> None:
+        page = _ResultPagesStub([[{"股票代码": "600000"}]], total=3)
+
+        result = _collect_result_pages(page, wait_ms=100, max_pages=1)
+
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["total_count"], 3)
+        self.assertEqual(page.next_script_calls, 0)
+
+    def test_history_rows_are_counted_by_stock(self) -> None:
+        page = _ResultPagesStub([
+            [{"股票代码": "600000", "日期": "2026-12-10"},
+             {"股票代码": "600000", "日期": "2026-12-11"}],
+        ], total=1)
+
+        result = _collect_result_pages(page, wait_ms=100, max_pages=None)
+
+        self.assertTrue(result["complete"])
+        self.assertEqual(len(result["rows"]), 2)
 
 
 class PaginationDomTests(unittest.TestCase):
@@ -137,6 +263,51 @@ class PaginationDomTests(unittest.TestCase):
                 }, 200);
             };
         }''', {"total": total, "rows": rows, "menu": menu})
+
+    def test_waits_for_actual_result_instead_of_accepting_empty_table(self) -> None:
+        self.page.set_content("""
+            <div class="xuangu-view">
+              <div class="table-count"><span class="total-count">1</span></div>
+              <table><tbody></tbody></table>
+            </div>
+            <script>
+              setTimeout(() => {
+                document.querySelector('tbody').innerHTML = '<tr><td>600000.SH</td></tr>';
+              }, 200);
+            </script>
+        """)
+
+        self.assertEqual(_wait_for_first_result(self.page, 0), "ready")
+        self.assertEqual(self.page.locator('tbody tr').count(), 1)
+
+    def test_explicit_no_result_does_not_require_pagination(self) -> None:
+        self.page.set_content('<main>抱歉，未选出符合条件的股票</main>')
+
+        self.assertEqual(_wait_for_first_result(self.page, 0), "empty")
+
+    def test_page_identity_ignores_quote_changes_and_waits_for_stock_rows(self) -> None:
+        self.page.set_content("""
+            <div class="xuangu-view">
+              <div class="table-count"><span class="total-count">2</span></div>
+              <table><tbody><tr><td>600000.SH</td><td>12.00</td></tr></tbody></table>
+              <div class="pcwencai-pagination-wrap">
+                <span aria-current="page">1</span><button>下一页</button>
+              </div>
+            </div>
+            <script>
+              document.querySelector('button').onclick = () => {
+                document.querySelector('[aria-current]').textContent = '2';
+                document.querySelector('td:last-child').textContent = '12.01';
+                setTimeout(() => {
+                    document.querySelector('td:first-child').textContent = '600001.SH';
+                }, 200);
+              };
+            </script>
+        """)
+
+        previous = self.page.evaluate(RESULT_STATE_SCRIPT)
+        self.assertTrue(_goto_next_page(self.page, previous, 0))
+        self.assertEqual(self.page.locator('td:first-child').inner_text(), "600001.SH")
 
     def test_waits_for_rows_after_page_size_label_changes(self) -> None:
         self._render(total=200, rows=50)

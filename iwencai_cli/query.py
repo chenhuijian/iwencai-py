@@ -122,22 +122,56 @@ SCRAPE_TABLE_SCRIPT = """
 }
 """
 
-RESULT_SIGNATURE_SCRIPT = """
+RESULT_STATE_SCRIPT = """
 () => {
-    const rows = Array.from(document.querySelectorAll('table tbody tr'))
-        .map(row => Array.from(row.cells).map(c => c.innerText.trim()).join('|'))
-        .filter(Boolean);
-    return rows.slice(0, 5).join('||');
+    const visible = el => el.getClientRects().length > 0
+        && window.getComputedStyle(el).visibility !== 'hidden';
+    const result = document.querySelector('.xuangu-view');
+    const totalText = result?.querySelector('.table-count .total-count')
+        ?.textContent.replace(/[,\\s]/g, '');
+    const total = /^\\d+$/.test(totalText || '') ? Number(totalText) : null;
+    const loading = Array.from(result?.querySelectorAll(
+        '.iwc-table-wrapper-outer .table-loading, [aria-busy="true"]'
+    ) || []).some(visible);
+    const bodies = Array.from(result?.querySelectorAll('table tbody') || []);
+    const stocks = bodies.map(body => Array.from(body.rows).map(row =>
+        Array.from(row.cells).map(cell => cell.innerText.trim())
+            .find(text => /^(?:[a-z]{2})?\\d{6}(?:\\.[a-z]{2,4})?$/i.test(text))
+    ).filter(Boolean)).sort((a, b) => b.length - a.length)[0] || [];
+    const pagination = document.querySelector('.pcwencai-pagination-wrap');
+    const active = Array.from(pagination?.querySelectorAll(
+        '[aria-current="page"], [aria-selected="true"], .active, .current, .selected, ' +
+        '[class$="-active"], [class$="-selected"], [class$="-current"]'
+    ) || []).find(el => visible(el) && /^[1-9]\\d*$/.test(el.innerText.trim()));
+    return {
+        total, loading, signature: stocks.slice(0, 5).join('|'),
+        page: active ? Number(active.innerText.trim()) : null,
+        rows: stocks.length, has_pagination: Boolean(pagination), path: location.pathname
+    };
 }
 """
 
-RESULT_SIGNATURE_CHANGED_SCRIPT = """
+FIRST_RESULT_READY_SCRIPT = """
+() => {
+    const state = (""" + RESULT_STATE_SCRIPT + """)();
+    if (!state.loading && state.total > 0 && state.rows > 0) return 'ready';
+    if (Array.from(document.querySelectorAll('iframe')).some(frame =>
+        frame.getClientRects().length > 0 && /问财登录|login/.test(
+            frame.title + ' ' + frame.getAttribute('src')
+        )
+    )) return 'login';
+    const text = document.body?.innerText || '';
+    if (/短信登录|密码登录|请输入手机号|请输入短信验证码|获取验证码/.test(text)) return 'login';
+    if (!state.loading && /未选出|没有符合条件的股票/.test(text)) return 'empty';
+    return false;
+}
+"""
+
+NEXT_RESULT_READY_SCRIPT = """
 previous => {
-    const rows = Array.from(document.querySelectorAll('table tbody tr'))
-        .map(row => Array.from(row.cells).map(c => c.innerText.trim()).join('|'))
-        .filter(Boolean);
-    const signature = rows.slice(0, 5).join('||');
-    return Boolean(signature) && signature !== previous;
+    const state = (""" + RESULT_STATE_SCRIPT + """)();
+    return !state.loading && Boolean(state.signature) && state.signature !== previous.signature
+        && (previous.page === null || state.page === previous.page + 1);
 }
 """
 
@@ -207,8 +241,22 @@ pageSize => {
 }
 """
 
-NEXT_PAGE_SCRIPT = """
+RESULT_TOTAL_SCRIPT = """
 () => {
+    const element = document.querySelector('.xuangu-view .table-count .total-count');
+    if (!element) return null;
+    const text = element.textContent.replace(/[,\\s]/g, '');
+    if (!/^\\d+$/.test(text)) return null;
+    return Number(text);
+}
+"""
+
+NEXT_PAGE_SCRIPT = """
+previous => {
+    const state = (""" + RESULT_STATE_SCRIPT + """)();
+    // 只在原页仍就绪时点击，避免前一次翻页迟到后再跳一页。
+    if (state.loading || !state.signature || state.signature !== previous.signature
+        || state.page !== previous.page) return false;
     const normalize = value => (value || '').replace(/\\s+/g, '');
     const isVisible = el => {
         const rect = el.getBoundingClientRect();
@@ -231,7 +279,9 @@ NEXT_PAGE_SCRIPT = """
         }
         return false;
     };
-    const elements = Array.from(document.querySelectorAll('button, a, li, span, div'));
+    const pagination = document.querySelector('.pcwencai-pagination-wrap');
+    if (!pagination) return false;
+    const elements = Array.from(pagination.querySelectorAll('button, a, li, span, div'));
     const candidates = elements.filter(el => {
         const text = normalize(el.innerText);
         const label = normalize(
@@ -312,16 +362,7 @@ def query_iwencai(
                 page_obj = ctx.pages[0] if ctx.pages else ctx.new_page()
                 page_obj.goto(url, wait_until="load", timeout=30000)
 
-                # Wait for either the results table or a "no results" message
-                try:
-                    page_obj.wait_for_selector(
-                        "table, text=未选出, text=抱歉",
-                        timeout=20000,
-                    )
-                except Exception:
-                    pass
-                page_obj.wait_for_timeout(wait_ms)
-
+                status = _wait_for_first_result(page_obj, wait_ms)
                 if login_required(page_obj):
                     if attempt == 0:
                         if not allow_login:
@@ -332,20 +373,21 @@ def query_iwencai(
                             "问财登录态已失效，请先在账号管理页面重新登录"
                         )
                 else:
-                    # Detect "no results"
-                    body_text = page_obj.inner_text("body")
-                    if "未选出" in body_text or "抱歉，未选出" in body_text:
+                    if status == "empty":
                         return {
                             "rows": [],
                             "count": 0,
                             "headers": [],
-                            "raw_text": body_text[:500],
+                            "total_count": 0,
+                            "complete": True,
+                            "raw_text": page_obj.inner_text("body")[:500],
                         }
-
+                    if status != "ready":
+                        state = page_obj.evaluate(RESULT_STATE_SCRIPT)
+                        raise RuntimeError(f"问财结果页未就绪：{state}")
                     if not _set_page_size(page_obj, page_size, wait_ms):
-                        raise RuntimeError(
-                            f"未能选择问财“显示{page_size}条/页”"
-                        )
+                        state = page_obj.evaluate(RESULT_STATE_SCRIPT)
+                        raise RuntimeError(f"未能选择问财“显示{page_size}条/页”：{state}")
                     rows_data = _collect_result_pages(page_obj, wait_ms, max_pages)
                     save_auth_state(ctx, auth_paths)
             finally:
@@ -374,11 +416,24 @@ def query_iwencai(
         "count": len(rows_data.get("rows", [])),
         "headers": rows_data.get("headers", []),
         "pages": rows_data.get("pages", 0),
+        "total_count": rows_data.get("total_count"),
+        "complete": rows_data.get("complete", False),
     }
 
 
 def parse_results(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     return raw.get("rows", []) if isinstance(raw, dict) else []
+
+
+def _wait_for_first_result(page_obj: Any, wait_ms: int) -> Optional[str]:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    try:
+        return page_obj.wait_for_function(
+            FIRST_RESULT_READY_SCRIPT, timeout=max(20000, wait_ms * 3),
+        ).json_value()
+    except PlaywrightTimeoutError:
+        return None
 
 
 def _collect_result_pages(
@@ -389,31 +444,68 @@ def _collect_result_pages(
     rows: List[Dict[str, Any]] = []
     headers: List[str] = []
     seen: Set[Tuple[Tuple[str, str], ...]] = set()
+    stock_codes: Set[str] = set()
     pages = 0
+    total_count = page_obj.evaluate(RESULT_TOTAL_SCRIPT)
+    if not isinstance(total_count, int) or isinstance(total_count, bool) or total_count < 0:
+        total_count = None
+    stop_reason = "翻页未完成"
 
     while max_pages is None or pages < max_pages:
         _prepare_table(page_obj)
         rows_data = page_obj.evaluate(SCRAPE_TABLE_SCRIPT)
         if not rows_data:
+            stop_reason = "结果表格缺失"
             break
 
         page_rows = rows_data.get("rows", [])
         if not headers:
             headers = rows_data.get("headers", [])
-        _extend_unique_rows(rows, page_rows, seen)
-        pages += 1
-
         if not page_rows:
+            stop_reason = "返回空页"
             break
+
+        previous_count = len(rows)
+        _extend_unique_rows(rows, page_rows, seen)
+        if len(rows) == previous_count:
+            stop_reason = "返回重复页"
+            break
+        pages += 1
+        for row in page_rows:
+            for key, value in row.items():
+                if str(key).startswith(("股票代码", "代码")):
+                    code = "".join(char for char in str(value) if char.isdigit())
+                    if len(code) == 6:
+                        stock_codes.add(code)
+                    break
 
         if max_pages is not None and pages >= max_pages:
+            stop_reason = "达到请求页数上限"
             break
 
-        signature = page_obj.evaluate(RESULT_SIGNATURE_SCRIPT)
-        if not _goto_next_page(page_obj, signature, wait_ms):
+        state = page_obj.evaluate(RESULT_STATE_SCRIPT)
+        if not _goto_next_page(page_obj, state, wait_ms):
+            current = page_obj.evaluate(RESULT_STATE_SCRIPT)
+            stop_reason = (
+                f"下一页不可用或翻页未成功（原页码 {state['page']}，"
+                f"当前页码 {current['page']}，股票行数 {current['rows']}，"
+                f"加载中 {current['loading']}）"
+            )
             break
 
-    return {"headers": headers, "rows": rows, "pages": pages}
+    complete = total_count is not None and len(stock_codes) == total_count
+    if stop_reason in ("结果表格缺失", "返回空页", "返回重复页"):
+        complete = False
+    if max_pages is None and not complete:
+        expected = str(total_count) if total_count is not None else "未知"
+        raise RuntimeError(
+            f"问财数据不完整：已采集{len(stock_codes)}只 / 应采集{expected}只，"
+            f"共{pages}页，{stop_reason}"
+        )
+    return {
+        "headers": headers, "rows": rows, "pages": pages,
+        "total_count": total_count, "complete": complete,
+    }
 
 
 def _set_page_size(page_obj: Any, page_size: int, wait_ms: int) -> bool:
@@ -470,25 +562,28 @@ def _prepare_table(page_obj: Any) -> None:
         pass
 
 
-def _goto_next_page(page_obj: Any, signature: str, wait_ms: int) -> bool:
-    try:
-        clicked = page_obj.evaluate(NEXT_PAGE_SCRIPT)
-    except Exception:
-        return False
+def _goto_next_page(page_obj: Any, previous: Dict[str, Any], wait_ms: int) -> bool:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-    if not clicked:
-        return False
+    for attempt in range(2):
+        if not page_obj.evaluate(NEXT_PAGE_SCRIPT, previous):
+            return bool(page_obj.evaluate(NEXT_RESULT_READY_SCRIPT, previous))
+        try:
+            page_obj.wait_for_function(
+                NEXT_RESULT_READY_SCRIPT, arg=previous, timeout=max(5000, wait_ms * 2),
+            )
+            return True
+        except PlaywrightTimeoutError:
+            pass
 
-    try:
-        page_obj.wait_for_function(
-            RESULT_SIGNATURE_CHANGED_SCRIPT,
-            arg=signature,
-            timeout=max(5000, wait_ms * 2),
-        )
-        return True
-    except Exception:
-        page_obj.wait_for_timeout(min(max(wait_ms, 1000), 3000))
-        return page_obj.evaluate(RESULT_SIGNATURE_SCRIPT) != signature
+        # 缺少页码或原页仍在加载时，只允许等待，不再点下一页。
+        state = page_obj.evaluate(RESULT_STATE_SCRIPT)
+        if (
+            attempt or previous["page"] is None or state["loading"]
+            or state["page"] != previous["page"] or state["signature"] != previous["signature"]
+        ):
+            return bool(page_obj.evaluate(NEXT_RESULT_READY_SCRIPT, previous))
+    return False
 
 
 def _extend_unique_rows(

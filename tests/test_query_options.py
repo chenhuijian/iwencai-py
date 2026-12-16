@@ -68,7 +68,10 @@ class QueryOptionTests(unittest.TestCase):
 
             def fake_query(question, **kwargs):
                 calls.append((question, kwargs))
-                return {"rows": [{"股票代码": "600000"}], "headers": [], "pages": 1}
+                return {
+                    "rows": [{"股票代码": "600000"}], "headers": [], "pages": 1,
+                    "total_count": 1, "complete": True,
+                }
 
             server._query_activity.finish()
             server._query_throttle.configure(min_interval=0, max_queue=50)
@@ -80,6 +83,8 @@ class QueryOptionTests(unittest.TestCase):
                 server._query_throttle.configure(min_interval=5, max_queue=50)
 
             self.assertTrue(result["success"])
+            self.assertEqual(result["total_count"], 1)
+            self.assertTrue(result["complete"])
             self.assertEqual(calls[0][1]["page_size"], 100)
             self.assertIsNone(calls[0][1]["max_pages"])
         finally:
