@@ -43,6 +43,15 @@ class _PageStub:
         self.waits.append(timeout)
 
 
+class _FirstResultPageStub:
+    def __init__(self) -> None:
+        self.timeout = None
+
+    def wait_for_function(self, script, *, timeout=None):
+        self.timeout = timeout
+        return type("Result", (), {"json_value": lambda self: "ready"})()
+
+
 class _DelayedPaginationPage(_PageStub):
     def __init__(self) -> None:
         super().__init__()
@@ -113,6 +122,12 @@ class _StalledPage(_PageStub):
 
 
 class PaginationTests(unittest.TestCase):
+    def test_first_result_wait_allows_slow_screener_load(self) -> None:
+        page = _FirstResultPageStub()
+
+        self.assertEqual(_wait_for_first_result(page, 0), "ready")
+        self.assertEqual(page.timeout, 45000)
+
     def test_page_size_selection_requires_option_and_confirms_value(self) -> None:
         page = _PageStub()
 

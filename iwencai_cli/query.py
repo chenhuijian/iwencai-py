@@ -430,7 +430,7 @@ def _wait_for_first_result(page_obj: Any, wait_ms: int) -> Optional[str]:
 
     try:
         return page_obj.wait_for_function(
-            FIRST_RESULT_READY_SCRIPT, timeout=max(20000, wait_ms * 3),
+            FIRST_RESULT_READY_SCRIPT, timeout=max(45000, wait_ms * 3),
         ).json_value()
     except PlaywrightTimeoutError:
         return None
