@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
+from importlib.metadata import PackageNotFoundError, distribution
 import sys
 import threading
 import time
@@ -25,19 +26,26 @@ from .accounts import (
 )
 from .auth import get_auth_status, login, logout
 from .query import parse_results, query_iwencai
+from .tdx_routes import maintain_tdx_hosts, router as tdx_router
 from .web import ACCOUNT_MANAGER_HTML
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     await asyncio.to_thread(_prepare_startup, application)
+    stop_tdx = asyncio.Event()
+    tdx_task = asyncio.create_task(maintain_tdx_hosts(stop_tdx))
     print(
         "服务启动成功，接口地址："
         f"http://{application.state.host}:{application.state.port}",
         file=sys.stderr,
         flush=True,
     )
-    yield
+    try:
+        yield
+    finally:
+        stop_tdx.set()
+        await tdx_task
 
 
 app = FastAPI(
@@ -51,15 +59,16 @@ app.add_middleware(
     allow_methods=["DELETE", "GET", "PATCH", "POST"],
     allow_headers=["*"],
 )
+app.include_router(tdx_router)
 
 
 @app.middleware("http")
 async def prevent_query_response_caching(request: Request, call_next):
     response = await call_next(request)
-    if request.method == "POST" and (
-        request.url.path == "/api/query"
-        or request.url.path.endswith("/test-query")
-    ):
+    if (
+        request.method == "POST"
+        and (request.url.path == "/api/query" or request.url.path.endswith("/test-query"))
+    ) or request.url.path.startswith("/api/tdx/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -71,6 +80,7 @@ _account_store = AccountStore()
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _DOCS = {
     "local-api": _PROJECT_ROOT / "docs" / "local-api.md",
+    "tdx-api": _PROJECT_ROOT / "docs" / "tdx-api.md",
 }
 app.state.auth_dir = None
 app.state.profile_dir = None
@@ -281,6 +291,21 @@ def local_api_doc() -> dict[str, Any]:
 @app.get("/api/docs/local-api.md", response_class=PlainTextResponse)
 def local_api_doc_markdown() -> str:
     return _read_doc("local-api")
+
+
+@app.get("/api/docs/tdx-api")
+def tdx_api_doc() -> dict[str, Any]:
+    return {
+        "success": True,
+        "name": "tdx-api",
+        "format": "markdown",
+        "content": _read_doc("tdx-api"),
+    }
+
+
+@app.get("/api/docs/tdx-api.md", response_class=PlainTextResponse)
+def tdx_api_doc_markdown() -> str:
+    return _read_doc("tdx-api")
 
 
 @app.get("/api/accounts")
@@ -680,9 +705,20 @@ def query(request: QueryRequest) -> dict[str, Any]:
 
 def _read_doc(name: str) -> str:
     doc_path = _DOCS.get(name)
-    if not doc_path or not doc_path.exists():
-        raise HTTPException(status_code=404, detail="文档不存在")
-    return doc_path.read_text(encoding="utf-8")
+    if doc_path:
+        if doc_path.is_file():
+            return doc_path.read_text(encoding="utf-8")
+        # 普通安装将文档放在 data-files 中，通过安装记录定位，兼容 --user 安装目录。
+        try:
+            installed = distribution("iwencai-cli")
+        except PackageNotFoundError:
+            installed = None
+        if installed:
+            suffix = f"share/iwencai-py/docs/{doc_path.name}"
+            for entry in installed.files or ():
+                if entry.as_posix().endswith(suffix):
+                    return installed.locate_file(entry).read_text(encoding="utf-8")
+    raise HTTPException(status_code=404, detail="文档不存在")
 
 
 def _is_login_failure(message: str) -> bool:

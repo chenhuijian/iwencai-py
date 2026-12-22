@@ -17,10 +17,17 @@ if "%ERRORLEVEL%"=="0" (
     if "%ERRORLEVEL%"=="0" (
         set "PYTHON_CMD=py -3"
     ) else (
-        echo Python was not found. Please install Python 3.9+ or add it to PATH.
+        echo Python was not found. Please install Python 3.10+ or add it to PATH.
         pause
         exit /b 1
     )
+)
+
+%PYTHON_CMD% -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"
+if not "%ERRORLEVEL%"=="0" (
+    echo Python 3.10 or newer is required.
+    pause
+    exit /b 1
 )
 
 echo Starting iwencai-py server...

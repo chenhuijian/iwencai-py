@@ -154,6 +154,7 @@ ACCOUNT_MANAGER_HTML = r'''<!doctype html>
     .actions button { height: 30px; padding: 0 9px; font-size: 12px; }
     .empty { color: var(--muted); text-align: center; padding: 34px 10px; }
     .message { min-height: 22px; color: var(--muted); margin-top: 10px; }
+    .message.warning { color: var(--yellow); }
     .message.error { color: var(--red); }
     .footnote { color: var(--muted); font-size: 12px; margin-top: 12px; }
     .guide-heading { margin-bottom: 14px; }
@@ -165,6 +166,35 @@ ACCOUNT_MANAGER_HTML = r'''<!doctype html>
     .guide-list { margin: 0; padding-left: 18px; }
     .guide-list li + li { margin-top: 5px; }
     .guide-code { display: inline-block; margin-top: 7px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 3px; color: var(--accent-dark); background: var(--panel); font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; }
+
+    .tdx-heading { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }
+    .tdx-heading a { color: var(--accent-dark); font-size: 12px; }
+    .tdx-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+    .tdx-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .tdx-summary-value { margin-top: 4px; overflow-wrap: anywhere; }
+    .tdx-table { min-width: 760px; font-size: 12px; }
+    .tdx-table th, .tdx-table td { padding: 9px 10px; }
+    .tdx-node-reason { max-width: 300px; overflow-wrap: anywhere; }
+    .tdx-tests { display: grid; gap: 18px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+    .tdx-tests > div { min-width: 0; }
+    .tdx-tests h3 { font-size: 14px; margin: 0 0 10px; }
+    .tdx-form { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+    .tdx-code-field { flex: 1; min-width: min(100%, 240px); }
+    .tdx-kline-code { width: 170px; }
+    .tdx-count-field { width: 110px; }
+    .tdx-form select { height: 36px; border: 1px solid #3d444d; border-radius: 4px; padding: 0 10px; color: var(--ink); background: var(--canvas); font: inherit; }
+    .tdx-results { margin-top: 12px; min-width: 0; }
+    .tdx-result-note { color: var(--muted); font-size: 12px; margin-bottom: 8px; overflow-wrap: anywhere; }
+    .tdx-result-note.warning { color: var(--yellow); }
+    .tdx-result-note.error { color: var(--red); }
+    .tdx-result-table-wrap { max-height: 380px; overflow: auto; border: 1px solid var(--line); }
+    .tdx-result-table-wrap th { position: sticky; top: 0; z-index: 1; }
+    .tdx-quote-table { min-width: 1350px; }
+    .tdx-up { color: var(--red); }
+    .tdx-down { color: var(--green); }
+    .tdx-details { font-size: 12px; color: var(--muted); margin-top: 10px; }
+    .tdx-details summary { cursor: pointer; }
+    .tdx-details pre { max-height: 260px; overflow: auto; padding: 10px; border: 1px solid var(--line); background: var(--canvas); white-space: pre-wrap; overflow-wrap: anywhere; }
 
     .modal-backdrop {
       position: fixed;
@@ -296,6 +326,10 @@ ACCOUNT_MANAGER_HTML = r'''<!doctype html>
       .guide-grid { grid-template-columns: 1fr; gap: 16px; }
       .modal-detail-value { max-width: 58%; }
       .query-run-modal { width: 100%; }
+      .tdx-summary { grid-template-columns: 1fr 1fr; }
+      .tdx-form > label { flex: 1 1 120px; width: auto; min-width: 0; }
+      .tdx-form .tdx-code-field { flex-basis: 100%; }
+      .tdx-form button { flex: 1 1 100%; }
     }
   </style>
 </head>
@@ -357,6 +391,72 @@ ACCOUNT_MANAGER_HTML = r'''<!doctype html>
         </table>
       </div>
       <p class="footnote">每个账号使用独立的浏览器 profile 和登录态。登录检查只验证登录态，不消耗次数；查询会消耗 1 次额度，历史只保存查询语句。</p>
+    </section>
+
+    <section class="panel" aria-labelledby="tdx-title">
+      <div class="tdx-heading">
+        <div>
+          <h2 id="tdx-title">通达信行情</h2>
+          <p class="subtitle">独立行情服务，无需问财账号。股票行情仅在点击测试后获取。</p>
+        </div>
+        <a href="/api/docs/tdx-api.md" target="_blank" rel="noopener">查看 TDX 接入文档 ↗</a>
+      </div>
+      <div class="tdx-controls">
+        <button type="button" id="tdx-refresh-status">刷新状态</button>
+        <button type="button" id="tdx-refresh-hosts">刷新地址</button>
+        <button type="button" id="tdx-preflight-hosts">节点验活</button>
+        <span class="status" id="tdx-state" role="status">正在读取状态...</span>
+      </div>
+      <div class="tdx-summary" aria-label="TDX 节点汇总">
+        <div><div class="metric-label">当前节点</div><div class="tdx-summary-value" id="tdx-active-endpoint">未选择</div></div>
+        <div><div class="metric-label">已验活 / 全部节点</div><div class="tdx-summary-value" id="tdx-live-count">—</div></div>
+        <div><div class="metric-label">最近地址刷新</div><div class="tdx-summary-value" id="tdx-last-refresh">未记录</div></div>
+        <div><div class="metric-label">最近节点验活</div><div class="tdx-summary-value" id="tdx-last-preflight">未记录</div></div>
+      </div>
+      <details class="tdx-details">
+        <summary>查看节点明细</summary>
+        <div class="table-wrap">
+          <table class="tdx-table">
+            <thead><tr><th>节点</th><th>状态</th><th>成功次数</th><th>失败次数</th><th>平均响应</th><th>最近失败原因</th></tr></thead>
+            <tbody id="tdx-host-rows"><tr><td class="empty" colspan="6">正在读取节点...</td></tr></tbody>
+          </table>
+        </div>
+      </details>
+      <p class="message" id="tdx-status-message" role="status" aria-live="polite"></p>
+      <details class="tdx-details" id="tdx-maintenance-details" hidden>
+        <summary>查看最近维护详情</summary>
+        <pre id="tdx-maintenance-result"></pre>
+      </details>
+
+      <div class="tdx-tests">
+        <div>
+          <h3>批量行情测试</h3>
+          <form id="tdx-quotes-form" class="tdx-form">
+            <label class="tdx-code-field">沪深 A 股代码（最多 50 只，用逗号或空格分隔）
+              <input name="codes" required value="600519,000001" placeholder="600519,000001" autocomplete="off">
+            </label>
+            <button class="primary" type="submit">获取行情</button>
+          </form>
+          <div id="tdx-quotes-result" class="tdx-results" role="status" aria-live="polite"><p class="tdx-result-note">尚未获取行情。</p></div>
+        </div>
+        <div>
+          <h3>K 线测试</h3>
+          <form id="tdx-kline-form" class="tdx-form">
+            <label class="tdx-kline-code">沪深 A 股代码
+              <input name="code" required pattern="[0-9]{6}" maxlength="6" value="600519" placeholder="600519" inputmode="numeric" autocomplete="off">
+            </label>
+            <label>周期
+              <select name="period"><option value="1d">日线</option><option value="1m">1 分钟</option><option value="5m">5 分钟</option></select>
+            </label>
+            <label class="tdx-count-field">条数
+              <input name="count" type="number" min="1" max="10000" value="60" required>
+            </label>
+            <button class="primary" type="submit">获取 K 线</button>
+          </form>
+          <div id="tdx-kline-result" class="tdx-results" role="status" aria-live="polite"><p class="tdx-result-note">尚未获取 K 线。</p></div>
+        </div>
+      </div>
+      <p class="footnote">价格和成交额单位为元，成交量为手，涨跌幅为百分数；K 线不复权，时间为北京时间。</p>
     </section>
 
     <section class="panel" aria-labelledby="guide-title">
@@ -476,6 +576,17 @@ ACCOUNT_MANAGER_HTML = r'''<!doctype html>
     let runQueryAccount = null;
     let runQueryBusy = false;
     let accounts = [];
+    const tdxState = document.getElementById("tdx-state");
+    const tdxStatusMessage = document.getElementById("tdx-status-message");
+    const tdxStatusButton = document.getElementById("tdx-refresh-status");
+    const tdxRefreshButton = document.getElementById("tdx-refresh-hosts");
+    const tdxPreflightButton = document.getElementById("tdx-preflight-hosts");
+    let tdxStatusBusy = false;
+    let tdxMaintenanceBusy = false;
+    let tdxRemoteMaintenance = false;
+    let tdxStatusTimer = null;
+    let tdxQuotesBusy = false;
+    let tdxKlineBusy = false;
 
     function escapeHtml(value) {
       return String(value ?? "").replace(/[&<>'"]/g, (char) => ({
@@ -816,6 +927,209 @@ ACCOUNT_MANAGER_HTML = r'''<!doctype html>
       }
     }
 
+    function formatTdxNumber(value, digits = 2) {
+      if (value === null || value === undefined) return "—";
+      return Number(value).toLocaleString("zh-CN", { maximumFractionDigits: digits });
+    }
+
+    function formatTdxTime(value) {
+      return value ? new Date(value).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" }) : "未记录";
+    }
+
+    function describeTdxMaintenance(result, operation) {
+      if (result.status === "busy") return "节点维护仍在进行，请稍后刷新状态。";
+      if (result.status === "stale") return "地址刷新失败，继续使用已有节点清单。";
+      if (result.status === "disabled") return "远程地址刷新已关闭。";
+      if (result.status === "failed") {
+        return operation === "refresh"
+          ? `地址刷新失败：${result.error || "未获取有效地址清单"}。`
+          : "节点验活失败，本轮没有找到可用节点。";
+      }
+      if (operation === "preflight") {
+        return `节点验活完成：${result.live_count} / ${result.candidate_count} 个候选节点可用${result.timed_out ? "，已达到本轮时间预算" : ""}。`;
+      }
+      return `地址刷新完成：已获取 ${result.endpoint_count} 个节点${result.failures.length ? "，部分地址源获取失败" : ""}。`;
+    }
+
+    async function loadTdxStatus() {
+      if (tdxStatusBusy) return;
+      window.clearTimeout(tdxStatusTimer);
+      tdxStatusTimer = null;
+      tdxStatusBusy = true;
+      tdxStatusButton.disabled = true;
+      tdxRefreshButton.disabled = true;
+      tdxPreflightButton.disabled = true;
+      tdxStatusButton.textContent = "读取中...";
+      try {
+        const data = await request("/api/tdx/status");
+        const endpoints = data.endpoints;
+        const liveCount = endpoints.filter((endpoint) => endpoint.available && endpoint.verified).length;
+        tdxRemoteMaintenance = Boolean(data.maintenance.running);
+        tdxState.textContent = tdxRemoteMaintenance ? "正在维护" : (liveCount ? "行情节点已就绪" : "等待可用节点");
+        tdxState.className = `status ${tdxRemoteMaintenance || !liveCount ? "warn" : "ok"}`;
+        document.getElementById("tdx-active-endpoint").textContent = data.active_endpoint || "未选择";
+        document.getElementById("tdx-live-count").textContent = `${liveCount} / ${endpoints.length}`;
+        document.getElementById("tdx-last-refresh").textContent = formatTdxTime(data.last_refresh?.finished_at);
+        document.getElementById("tdx-last-preflight").textContent = formatTdxTime(data.last_preflight?.finished_at);
+        document.getElementById("tdx-host-rows").innerHTML = endpoints.length ? endpoints.map((endpoint) => {
+          const verified = endpoint.available && endpoint.verified;
+          const stateLabel = verified ? "已验活" : (endpoint.available ? "待验活" : "冷却中");
+          const responseTime = endpoint.average_response_seconds === null
+            ? "—" : `${formatTdxNumber(endpoint.average_response_seconds * 1000, 0)} ms`;
+          return `<tr>
+            <td>${escapeHtml(endpoint.host)}:${escapeHtml(endpoint.port)}</td>
+            <td><span class="status ${verified ? "ok" : (endpoint.available ? "warn" : "bad")}">${stateLabel}</span></td>
+            <td>${escapeHtml(endpoint.success_count)}</td><td>${escapeHtml(endpoint.failure_count)}</td>
+            <td>${escapeHtml(responseTime)}</td><td class="tdx-node-reason">${escapeHtml(endpoint.last_failure_reason || "—")}</td>
+          </tr>`;
+        }).join("") : '<tr><td class="empty" colspan="6">暂无节点，可尝试刷新地址。</td></tr>';
+        const maintenanceResults = [data.last_refresh, data.last_preflight].filter(Boolean);
+        const maintenanceMessages = [
+          data.last_refresh ? describeTdxMaintenance(data.last_refresh, "refresh") : "",
+          data.last_preflight ? describeTdxMaintenance(data.last_preflight, "preflight") : "",
+        ].filter(Boolean);
+        tdxStatusMessage.textContent = tdxRemoteMaintenance
+          ? "正在后台更新或验活节点，完成后将自动更新状态。"
+          : (data.maintenance.last_error || maintenanceMessages.join(" ") || "状态已更新。");
+        tdxStatusMessage.classList.toggle("error", !tdxRemoteMaintenance && (Boolean(data.maintenance.last_error) || maintenanceResults.some((result) => result.status === "failed")));
+        tdxStatusMessage.classList.toggle("warning", tdxRemoteMaintenance || maintenanceResults.some((result) => result.status === "stale" || result.status === "busy"));
+        document.getElementById("tdx-maintenance-details").hidden = !data.last_refresh && !data.last_preflight;
+        document.getElementById("tdx-maintenance-result").textContent = JSON.stringify({
+          snapshot_path: data.snapshot_path,
+          last_refresh: data.last_refresh,
+          last_preflight: data.last_preflight,
+        }, null, 2);
+      } catch (error) {
+        tdxState.textContent = "状态读取失败";
+        tdxState.className = "status bad";
+        tdxStatusMessage.textContent = error.message;
+        tdxStatusMessage.classList.add("error");
+        tdxStatusMessage.classList.remove("warning");
+        document.getElementById("tdx-host-rows").innerHTML = '<tr><td class="empty" colspan="6">无法读取节点，请刷新状态重试。</td></tr>';
+      } finally {
+        tdxStatusBusy = false;
+        tdxStatusButton.disabled = tdxMaintenanceBusy;
+        tdxStatusButton.textContent = "刷新状态";
+        tdxRefreshButton.disabled = tdxMaintenanceBusy || tdxRemoteMaintenance;
+        tdxPreflightButton.disabled = tdxMaintenanceBusy || tdxRemoteMaintenance;
+        if (tdxRemoteMaintenance) {
+          // 只在维护期间追踪节点状态，不触发股票行情或 K 线刷新。
+          tdxStatusTimer = window.setTimeout(loadTdxStatus, 2000);
+        }
+      }
+    }
+
+    async function runTdxMaintenance(action) {
+      if (tdxStatusBusy || tdxMaintenanceBusy || tdxRemoteMaintenance) return;
+      const button = action === "refresh" ? tdxRefreshButton : tdxPreflightButton;
+      const originalText = button.textContent;
+      tdxMaintenanceBusy = true;
+      tdxRefreshButton.disabled = true;
+      tdxPreflightButton.disabled = true;
+      tdxStatusButton.disabled = true;
+      button.textContent = action === "refresh" ? "刷新中..." : "验活中...";
+      tdxStatusMessage.textContent = action === "refresh" ? "正在获取通达信节点地址..." : "正在通过真实取数验活节点...";
+      tdxStatusMessage.classList.remove("error");
+      tdxStatusMessage.classList.remove("warning");
+      try {
+        const result = await request(`/api/tdx/hosts/${action}`, { method: "POST", body: "{}" });
+        await loadTdxStatus();
+        tdxStatusMessage.textContent = describeTdxMaintenance(result, action);
+        tdxStatusMessage.classList.toggle("error", result.status === "failed");
+        tdxStatusMessage.classList.toggle("warning", result.status === "stale" || result.status === "busy");
+        document.getElementById("tdx-maintenance-details").hidden = false;
+        document.getElementById("tdx-maintenance-result").textContent = JSON.stringify(result, null, 2);
+      } catch (error) {
+        await loadTdxStatus();
+        tdxStatusMessage.textContent = error.message;
+        tdxStatusMessage.classList.add("error");
+        tdxStatusMessage.classList.remove("warning");
+      } finally {
+        tdxMaintenanceBusy = false;
+        tdxRefreshButton.disabled = tdxRemoteMaintenance;
+        tdxPreflightButton.disabled = tdxRemoteMaintenance;
+        tdxStatusButton.disabled = tdxStatusBusy;
+        button.textContent = originalText;
+      }
+    }
+
+    function renderTdxQuotes(result) {
+      const quotes = Object.values(result.quotes);
+      const quoteRows = quotes.map((quote) => `<tr>
+        <td>${escapeHtml(quote.code)}</td><td>${escapeHtml(quote.market)}</td>
+        <td>${escapeHtml(formatTdxNumber(quote.price))}</td><td>${escapeHtml(formatTdxNumber(quote.prev_close))}</td>
+        <td class="${quote.change > 0 ? "tdx-up" : (quote.change < 0 ? "tdx-down" : "")}">${escapeHtml(formatTdxNumber(quote.change))}</td>
+        <td class="${quote.change_pct > 0 ? "tdx-up" : (quote.change_pct < 0 ? "tdx-down" : "")}">${escapeHtml(formatTdxNumber(quote.change_pct))}${quote.change_pct === null ? "" : "%"}</td>
+        <td>${escapeHtml(formatTdxNumber(quote.open))}</td><td>${escapeHtml(formatTdxNumber(quote.high))}</td><td>${escapeHtml(formatTdxNumber(quote.low))}</td>
+        <td>${escapeHtml(formatTdxNumber(quote.volume))}</td><td>${escapeHtml(formatTdxNumber(quote.amount))}</td>
+        <td>${escapeHtml(quote.endpoint)}</td><td>${escapeHtml(formatTdxTime(quote.fetched_at))}</td>
+      </tr>`).join("");
+      document.getElementById("tdx-quotes-result").innerHTML = `
+        <p class="tdx-result-note">已获取 ${quotes.length} 只股票 · ${escapeHtml(formatTdxTime(result.fetched_at))}</p>
+        ${result.missing_codes.length ? `<p class="tdx-result-note warning">未返回行情：${escapeHtml(result.missing_codes.join("、"))}</p>` : ""}
+        ${quotes.length ? `<div class="tdx-result-table-wrap"><table class="tdx-table tdx-quote-table"><thead><tr><th>代码</th><th>市场</th><th>现价（元）</th><th>昨收（元）</th><th>涨跌（元）</th><th>涨跌幅</th><th>今开（元）</th><th>最高（元）</th><th>最低（元）</th><th>成交量（手）</th><th>成交额（元）</th><th>节点</th><th>获取时间</th></tr></thead><tbody>${quoteRows}</tbody></table></div>` : '<p class="tdx-result-note warning">本次没有可展示的行情。</p>'}
+        ${result.errors.length ? `<details class="tdx-details"><summary>查看错误详情（${result.errors.length}）</summary><pre>${escapeHtml(JSON.stringify(result.errors, null, 2))}</pre></details>` : ""}`;
+    }
+
+    function renderTdxKline(result) {
+      const bars = result.bars;
+      document.getElementById("tdx-kline-result").innerHTML = `
+        <p class="tdx-result-note">${escapeHtml(result.code)} · ${escapeHtml(result.period)} · 不复权 · ${bars.length} 条 · 节点 ${escapeHtml(result.endpoint || "未选择")} · ${escapeHtml(formatTdxTime(result.fetched_at))}</p>
+        ${result.exhausted ? '<p class="tdx-result-note warning">数据源可用记录已取尽，返回数量可能少于请求条数。</p>' : ""}
+        ${bars.length ? `<div class="tdx-result-table-wrap"><table class="tdx-table"><thead><tr><th>时间（北京时间）</th><th>开盘（元）</th><th>最高（元）</th><th>最低（元）</th><th>收盘（元）</th><th>成交量（手）</th><th>成交额（元）</th></tr></thead><tbody>${bars.map((bar) => `<tr><td>${escapeHtml(bar.datetime)}</td><td>${escapeHtml(formatTdxNumber(bar.open, 3))}</td><td>${escapeHtml(formatTdxNumber(bar.high, 3))}</td><td>${escapeHtml(formatTdxNumber(bar.low, 3))}</td><td>${escapeHtml(formatTdxNumber(bar.close, 3))}</td><td>${escapeHtml(formatTdxNumber(bar.volume))}</td><td>${escapeHtml(formatTdxNumber(bar.amount))}</td></tr>`).join("")}</tbody></table></div>` : '<p class="tdx-result-note warning">本次没有可展示的 K 线。</p>'}`;
+    }
+
+    tdxStatusButton.addEventListener("click", loadTdxStatus);
+    tdxRefreshButton.addEventListener("click", () => runTdxMaintenance("refresh"));
+    tdxPreflightButton.addEventListener("click", () => runTdxMaintenance("preflight"));
+    document.getElementById("tdx-quotes-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (tdxQuotesBusy) return;
+      const form = event.currentTarget;
+      const codes = [...new Set(new FormData(form).get("codes").trim().split(/[\s,，;；]+/).filter(Boolean))];
+      const resultElement = document.getElementById("tdx-quotes-result");
+      if (!codes.length || codes.length > 50 || codes.some((code) => !/^\d{6}$/.test(code))) {
+        resultElement.innerHTML = '<p class="tdx-result-note error">请输入 1 至 50 个六位股票代码。</p>';
+        return;
+      }
+      const button = form.querySelector('button[type="submit"]');
+      tdxQuotesBusy = true;
+      button.disabled = true;
+      button.textContent = "获取中...";
+      resultElement.innerHTML = '<p class="tdx-result-note">正在获取行情...</p>';
+      try {
+        renderTdxQuotes(await request("/api/tdx/quotes", { method: "POST", body: JSON.stringify({ codes }) }));
+      } catch (error) {
+        resultElement.innerHTML = `<p class="tdx-result-note error">${escapeHtml(error.message)}</p>`;
+      } finally {
+        tdxQuotesBusy = false;
+        button.disabled = false;
+        button.textContent = "获取行情";
+      }
+    });
+    document.getElementById("tdx-kline-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (tdxKlineBusy) return;
+      const form = event.currentTarget;
+      const data = new FormData(form);
+      const params = new URLSearchParams({ code: data.get("code").trim(), period: data.get("period"), count: data.get("count") });
+      const button = form.querySelector('button[type="submit"]');
+      const resultElement = document.getElementById("tdx-kline-result");
+      tdxKlineBusy = true;
+      button.disabled = true;
+      button.textContent = "获取中...";
+      resultElement.innerHTML = '<p class="tdx-result-note">正在获取 K 线...</p>';
+      try {
+        renderTdxKline(await request(`/api/tdx/kline?${params}`));
+      } catch (error) {
+        resultElement.innerHTML = `<p class="tdx-result-note error">${escapeHtml(error.message)}</p>`;
+      } finally {
+        tdxKlineBusy = false;
+        button.disabled = false;
+        button.textContent = "获取 K 线";
+      }
+    });
+
     async function accountAction(action, id) {
       const account = accounts.find((item) => item.id === id);
       if (!account) return;
@@ -983,6 +1297,7 @@ ACCOUNT_MANAGER_HTML = r'''<!doctype html>
     });
     loadAccounts();
     loadQueryStatus();
+    loadTdxStatus();
     window.setInterval(loadQueryStatus, 2000);
   </script>
 </body>

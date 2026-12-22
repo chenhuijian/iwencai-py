@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "iwencai-cli"
 version = "1.0.0"
-description = "iWenCai 爱问财自然语言选股 CLI — 通过 Playwright 驱动本机 Chrome 抓取问财结果"
+description = "iWenCai 问财选股 CLI 与本地 API，提供 TDX 行情及 K 线数据"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [{ name = "chenhuijian" }]
 keywords = [
@@ -40,7 +40,6 @@ classifiers = [
   "License :: OSI Approved :: Apache Software License",
   "Natural Language :: Chinese (Simplified)",
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.9",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
@@ -51,6 +50,7 @@ dependencies = [
   "fastapi>=0.100",
   "playwright>=1.30",
   "uvicorn>=0.23",
+  "tdxdata==0.2.15",
 ]
 
 [project.optional-dependencies]
@@ -65,3 +65,9 @@ Repository = "https://github.com/chenhuijian/iwencai-py"
 [project.scripts]
 iwencai-query = "iwencai_cli.cli:main"
 iwencai-server = "iwencai_cli.server:main"
+
+[tool.setuptools]
+packages = ["iwencai_cli"]
+
+[tool.setuptools.data-files]
+"share/iwencai-py/docs" = ["docs/local-api.md", "docs/tdx-api.md"]
