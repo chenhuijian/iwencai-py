@@ -84,16 +84,22 @@ SCRAPE_TABLE_SCRIPT = """
         dataRows.push(merged);
     }
 
-    // Headers live in .iwc-table-header > ul > li.
-    // Multiple header containers overlap; pair each by matching
-    // column count with the data tables.
+    const normalize = text => text.trim().replace(/\\s+/g, ' ');
+    const headerNames = li => {
+        // 普通两行标题仍对应一列，只有分组表头下的每个子标题各占一列。
+        const subHeaders = li.querySelectorAll('.thead-sub-box > .sub-thead');
+        if (!subHeaders.length) return [normalize(li.innerText)];
+
+        const title = li.querySelector('.thead-span')?.innerText || '';
+        return Array.from(subHeaders, sub => normalize(`${title} ${sub.innerText}`));
+    };
     const headerContainers = Array.from(
         document.querySelectorAll('.iwc-table-header')
     ).map(el => {
         const lis = Array.from(el.querySelectorAll('ul > li'));
         return {
             el,
-            items: lis.map(li => li.innerText.trim().replace(/\\s+/g, ' ')),
+            items: lis.flatMap(headerNames),
         };
     });
 
@@ -114,7 +120,7 @@ SCRAPE_TABLE_SCRIPT = """
         const obj = {};
         cells.forEach((c, idx) => {
             const key = allHeaders[idx] || `col${idx}`;
-            obj[key] = c.innerText.trim().replace(/\\s+/g, ' ');
+            obj[key] = normalize(c.innerText);
         });
         data.push(obj);
     }

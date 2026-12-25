@@ -279,6 +279,49 @@ class PaginationDomTests(unittest.TestCase):
             };
         }''', {"total": total, "rows": rows, "menu": menu})
 
+    def test_grouped_headers_pair_each_date_with_its_indicator(self) -> None:
+        self.page.set_content("""
+            <div class="iwc-table-header table-right-thead" style="width: 800px"><ul>
+              <li><div class="cell-box doubleLine">
+                <span class="thead-span">概念龙头</span>
+                <span class="thead-span">2026.12.25</span>
+              </div></li>
+              <li><div class="cell-box">
+                <span class="thead-span">竞价匹配金额(元)</span>
+                <div class="thead-sub-box">
+                  <i class="sub-thead"><div>2026.12.25</div><i class="thead-order"></i></i>
+                  <i class="sub-thead"><div>2026.12.24</div></i>
+                </div>
+              </div></li>
+              <li><div class="cell-box">
+                <span class="thead-span">竞价异动说明</span>
+                <div class="thead-sub-box">
+                  <i class="sub-thead"><div>2026.12.25</div></i>
+                  <i class="sub-thead"><div>2026.12.24</div></i>
+                </div>
+              </div></li>
+              <li>最新价</li>
+            </ul></div>
+            <div class="iwc-table-header" style="width: 100px"><ul><li>股票代码</li></ul></div>
+            <table><tbody><tr>
+              <td>000837</td><td>工业母机</td><td>1.31亿</td><td>380.24万</td>
+              <td>大幅高开9.98%</td><td>--</td><td>13.29</td>
+            </tr></tbody></table>
+            <table><tbody><tr><td>000837</td></tr></tbody></table>
+        """)
+
+        result = self.page.evaluate(SCRAPE_TABLE_SCRIPT)
+
+        self.assertEqual(result["headers"], [
+            "股票代码", "概念龙头 2026.12.25",
+            "竞价匹配金额(元) 2026.12.25", "竞价匹配金额(元) 2026.12.24",
+            "竞价异动说明 2026.12.25", "竞价异动说明 2026.12.24", "最新价",
+        ])
+        self.assertEqual(list(result["rows"][0]), result["headers"])
+        self.assertEqual(list(result["rows"][0].values()), [
+            "000837", "工业母机", "1.31亿", "380.24万", "大幅高开9.98%", "--", "13.29",
+        ])
+
     def test_waits_for_actual_result_instead_of_accepting_empty_table(self) -> None:
         self.page.set_content("""
             <div class="xuangu-view">
